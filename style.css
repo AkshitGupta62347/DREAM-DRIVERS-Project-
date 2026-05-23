@@ -1,0 +1,304 @@
+<?php
+// ============================================
+// index.php  –  Dream Drivers CMS Front Controller
+// ============================================
+
+require_once __DIR__ . '/includes/auth.php';
+
+$page = $_GET['page'] ?? (isLoggedIn() ? 'dashboard' : 'login');
+
+if (!isLoggedIn() && $page !== 'login') {
+    header('Location: index.php?page=login');
+    exit;
+}
+
+if ($page === 'logout') {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        verifyCsrf();
+        logoutAdmin();
+    } else {
+        header('Location: index.php?page=dashboard');
+        exit;
+    }
+}
+
+$loginError   = '';
+$loginLockout = 0;
+if ($page === 'login') {
+    $loginLockout = getRemainingLockout();
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if ($loginLockout > 0) {
+            $loginError = ''; // lockout message shown separately
+        } else {
+            $u = trim($_POST['username'] ?? '');
+            $p = $_POST['password']     ?? '';
+            if (attemptLogin($u, $p)) {
+                header('Location: index.php?page=dashboard');
+                exit;
+            }
+            $loginLockout = getRemainingLockout();
+            if ($loginLockout === 0) {
+                $attempts  = $_SESSION['login_attempts'] ?? 0;
+                $remaining = LOGIN_MAX_ATTEMPTS - $attempts;
+                $loginError = $remaining > 0
+                    ? "Invalid username or password. {$remaining} attempt(s) remaining before lockout."
+                    : 'Invalid username or password.';
+            }
+        }
+    }
+}
+
+if (isLoggedIn() && $page === 'login') {
+    header('Location: index.php?page=dashboard');
+    exit;
+}
+
+if ($page === 'dashboard') requireLogin();
+$section = $_GET['section'] ?? 'dashboard';
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dream Drivers – Admin Panel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<?php if ($page === 'login'): ?>
+<!-- ===========================
+     LOGIN PAGE
+     =========================== -->
+<div class="login-wrap">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="brand-logo">
+        <svg width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+          <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+        </svg>
+      </div>
+      <h1>Dream Drivers</h1>
+      <p>Admin Panel · Sign In</p>
+    </div>
+
+    <?php if ($loginLockout > 0): ?>
+      <div class="alert-lockout">
+        🔒 Too many failed attempts. Account locked for
+        <strong><?= ceil($loginLockout / 60) ?> minute(s)</strong>.
+        Please try again later.
+      </div>
+    <?php elseif ($loginError): ?>
+      <div class="alert-error">⚠️ <?= htmlspecialchars($loginError) ?></div>
+    <?php endif; ?>
+
+    <form method="POST" action="index.php?page=login" autocomplete="off">
+      <div class="field">
+        <label>Username</label>
+        <input type="text" name="username" placeholder="Enter your username"
+               value="<?= htmlspecialchars($_POST['username'] ?? '') ?>"
+               <?= $loginLockout > 0 ? 'disabled' : 'required autofocus' ?>>
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input type="password" name="password" placeholder="Enter your password"
+               <?= $loginLockout > 0 ? 'disabled' : 'required' ?>>
+      </div>
+      <button type="submit" class="btn-login" <?= $loginLockout > 0 ? 'disabled style="opacity:.5;cursor:not-allowed"' : '' ?>>
+        Sign In →
+      </button>
+    </form>
+  </div>
+</div>
+
+<?php else: ?>
+<!-- ===========================
+     DASHBOARD LAYOUT
+     =========================== -->
+<?php
+  requireLogin();
+  require_once __DIR__ . '/includes/db.php';
+?>
+
+<!-- Mobile overlay -->
+<div class="sidebar-overlay" id="sidebarOverlay" onclick="closeSidebar()"></div>
+
+<div class="layout">
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark">DD</div>
+      <div class="brand-text">
+        <div class="name">Dream Drivers</div>
+        <div class="sub">Admin Panel</div>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav">
+      <div class="nav-section-label">Main</div>
+
+      <a href="index.php?page=dashboard&section=dashboard"
+         class="nav-link <?= $section==='dashboard' ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="1"/>
+          <rect x="14" y="3" width="7" height="7" rx="1"/>
+          <rect x="3" y="14" width="7" height="7" rx="1"/>
+          <rect x="14" y="14" width="7" height="7" rx="1"/>
+        </svg>
+        Dashboard
+      </a>
+
+      <a href="index.php?page=dashboard&section=applications"
+         class="nav-link <?= in_array($section,['applications','edit_application','new_application']) && ($_GET['status'] ?? '')=== '' ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/>
+          <circle cx="9" cy="7" r="4"/>
+          <path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>
+        </svg>
+        Student Applications
+        <?php
+          // Note: this query is separate from the stats batch — sidebar renders before section include.
+          // To eliminate it entirely, a shared pre-load array would need to be introduced.
+          $pendingCount = getDB()->query("SELECT COUNT(*) FROM student_applications WHERE status='Pending'")->fetchColumn();
+          if ($pendingCount > 0): ?>
+          <span class="nav-badge"><?= $pendingCount ?></span>
+        <?php endif; ?>
+      </a>
+
+      <a href="index.php?page=dashboard&section=applications&status=Approved"
+         class="nav-link <?= ($section==='applications' && ($_GET['status'] ?? '')==='Approved') ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path d="M22 11.08V12a10 10 0 11-5.93-9.14"/>
+          <polyline points="22 4 12 14.01 9 11.01"/>
+        </svg>
+        Approved Applications
+      </a>
+
+      <a href="index.php?page=dashboard&section=applications&status=Declined"
+         class="nav-link <?= ($section==='applications' && ($_GET['status'] ?? '')==='Declined') ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="15" y1="9" x2="9" y2="15"/>
+          <line x1="9" y1="9" x2="15" y2="15"/>
+        </svg>
+        Declined Applications
+      </a>
+
+      <div class="nav-section-label" style="margin-top:8px">Actions</div>
+
+      <a href="index.php?page=dashboard&section=new_application"
+         class="nav-link <?= $section==='new_application' ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="16"/>
+          <line x1="8" y1="12" x2="16" y2="12"/>
+        </svg>
+        Add New Application
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="user-row">
+        <div class="user-avatar"><?= strtoupper(substr($_SESSION['admin_user'], 0, 1)) ?></div>
+        <div class="user-info">
+          <div class="uname"><?= htmlspecialchars($_SESSION['admin_user']) ?></div>
+          <div class="role">Super Admin</div>
+        </div>
+      </div>
+      <form method="POST" action="index.php?page=logout">
+        <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>">
+        <button type="submit" class="logout-link">
+          <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/>
+            <polyline points="16 17 21 12 16 7"/>
+            <line x1="21" y1="12" x2="9" y2="12"/>
+          </svg>
+          Logout
+        </button>
+      </form>
+    </div>
+  </aside>
+
+  <!-- MAIN CONTENT -->
+  <main class="main">
+    <!-- TOPBAR -->
+    <div class="topbar">
+      <div class="topbar-left">
+        <button class="hamburger-btn" onclick="toggleSidebar()" aria-label="Toggle navigation">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="notif-btn">
+          <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+            <path d="M13.73 21a2 2 0 01-3.46 0"/>
+          </svg>
+          <div class="notif-dot"></div>
+        </div>
+
+        <div class="admin-chip">
+          <div class="avatar"><?= strtoupper(substr($_SESSION['admin_user'], 0, 1)) ?></div>
+          <div>
+            <div class="label"><?= htmlspecialchars($_SESSION['admin_user']) ?></div>
+            <div class="sub">Super Admin</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- CONTENT AREA -->
+    <div class="content-area">
+
+      <?php
+      if (!empty($_SESSION['flash'])) {
+          $flash = $_SESSION['flash'];
+          unset($_SESSION['flash']);
+          $cls = $flash['type'] === 'success' ? 'flash-success' : 'flash-error';
+          echo "<div class='flash $cls'>". ($flash['type']==='success'?'✓ ':'✗ ') . htmlspecialchars($flash['msg']) ."</div>";
+      }
+      ?>
+
+      <?php
+      switch ($section) {
+        case 'new_application':
+        case 'edit_application':
+          include __DIR__ . '/includes/section_app_form.php';
+          break;
+        case 'dashboard':
+        default:
+          include __DIR__ . '/includes/section_applications.php';
+          break;
+      }
+      ?>
+
+    </div>
+  </main>
+</div>
+
+<script>
+function toggleSidebar() {
+  document.getElementById('sidebar').classList.toggle('open');
+  document.getElementById('sidebarOverlay').classList.toggle('open');
+}
+function closeSidebar() {
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebarOverlay').classList.remove('open');
+}
+document.querySelectorAll('.nav-link').forEach(function(link) {
+  link.addEventListener('click', function() {
+    if (window.innerWidth <= 768) closeSidebar();
+  });
+});
+</script>
+<?php endif; ?>
+</body>
+</html>
